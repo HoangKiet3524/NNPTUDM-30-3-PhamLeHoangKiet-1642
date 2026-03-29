@@ -28,6 +28,30 @@ function isValidEmail(email) {
     return /^\S+@\S+\.\S+$/.test(email);
 }
 
+function getCellText(cellValue) {
+    if (cellValue === null || cellValue === undefined) {
+        return '';
+    }
+    if (typeof cellValue === 'string' || typeof cellValue === 'number' || typeof cellValue === 'boolean') {
+        return cellValue.toString().trim();
+    }
+    if (cellValue.text) {
+        return cellValue.text.toString().trim();
+    }
+    if (cellValue.hyperlink) {
+        return cellValue.hyperlink.toString().trim();
+    }
+    if (Array.isArray(cellValue.richText)) {
+        return cellValue.richText.map(function (item) {
+            return item.text || '';
+        }).join('').trim();
+    }
+    if (cellValue.result) {
+        return cellValue.result.toString().trim();
+    }
+    return '';
+}
+
 router.post('/single', uploadImage.single('file'), function (req, res, next) {
     if (!req.file) {
         res.status(404).send({
@@ -186,10 +210,8 @@ router.post('/users/v1', uploadExcel.single('file'), async function (req, res, n
 
         for (let index = 2; index <= workSheet.rowCount; index++) {
             let row = workSheet.getRow(index);
-            let usernameCell = row.getCell(1).value;
-            let emailCell = row.getCell(2).value;
-            let username = usernameCell ? usernameCell.toString().trim() : '';
-            let email = emailCell ? emailCell.toString().trim().toLowerCase() : '';
+            let username = getCellText(row.getCell(1).value);
+            let email = getCellText(row.getCell(2).value).toLowerCase();
             let rowErrors = [];
 
             if (!username) {
@@ -234,7 +256,11 @@ router.post('/users/v1', uploadExcel.single('file'), async function (req, res, n
                     user: createdUser._id
                 }).save();
 
-                await sendAccountPassword(email, username, password);
+                try {
+                    await sendAccountPassword(email, username, password);
+                } catch (error) {
+                    console.log("send mail error:", error.message);
+                }
 
                 usernames.add(username);
                 emails.add(email);

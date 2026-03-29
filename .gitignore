@@ -59,3 +59,6 @@ typings/
 
 # next.js build output
 .next
+
+# Uploaded files generated during API tests
+uploads/
