@@ -8,6 +8,25 @@ let productModel = require('../schemas/products')
 let InventoryModel = require('../schemas/inventories')
 const { default: mongoose } = require('mongoose');
 var slugify = require('slugify')
+let crypto = require('crypto')
+let roleModel = require('../schemas/roles')
+let cartModel = require('../schemas/carts')
+let userController = require('../controllers/users')
+let { sendAccountPassword } = require('../utils/mailHandler')
+
+function generateRandomPassword(length = 16) {
+    let chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*';
+    let bytes = crypto.randomBytes(length * 2);
+    let password = '';
+    for (let index = 0; index < bytes.length && password.length < length; index++) {
+        password += chars[bytes[index] % chars.length];
+    }
+    return password;
+}
+
+function isValidEmail(email) {
+    return /^\S+@\S+\.\S+$/.test(email);
+}
 
 router.post('/single', uploadImage.single('file'), function (req, res, next) {
     if (!req.file) {
@@ -124,6 +143,140 @@ router.post('/excel/v1', uploadExcel.single('file'), async function (req, res, n
     res.send(result);
     fs.unlinkSync(filePath)
 
+})
+
+router.post('/users/v1', uploadExcel.single('file'), async function (req, res, next) {
+    if (!req.file) {
+        return res.status(400).send({
+            message: "file not found"
+        })
+    }
+
+    let roleQuery = req.body.roleName ? { name: req.body.roleName, isDeleted: false } : { name: 'USER', isDeleted: false };
+    if (req.body.roleId) {
+        roleQuery = { _id: req.body.roleId, isDeleted: false };
+    }
+
+    let role = await roleModel.findOne(roleQuery);
+    if (!role) {
+        fs.unlinkSync(path.join(__dirname, '../uploads', req.file.filename));
+        return res.status(400).send({
+            message: "role not found"
+        })
+    }
+
+    let filePath = path.join(__dirname, '../uploads', req.file.filename);
+    let workBook = new exceljs.Workbook();
+
+    try {
+        await workBook.xlsx.readFile(filePath);
+        let workSheet = workBook.worksheets[0];
+        if (!workSheet) {
+            return res.status(400).send({
+                message: "file excel khong co du lieu"
+            })
+        }
+
+        let existedUsers = await mongoose.model('user').find({
+            isDeleted: false
+        }).select('username email');
+        let usernames = new Set(existedUsers.map(e => e.username));
+        let emails = new Set(existedUsers.map(e => e.email));
+        let result = [];
+
+        for (let index = 2; index <= workSheet.rowCount; index++) {
+            let row = workSheet.getRow(index);
+            let usernameCell = row.getCell(1).value;
+            let emailCell = row.getCell(2).value;
+            let username = usernameCell ? usernameCell.toString().trim() : '';
+            let email = emailCell ? emailCell.toString().trim().toLowerCase() : '';
+            let rowErrors = [];
+
+            if (!username) {
+                rowErrors.push("username khong duoc de trong");
+            }
+            if (!email) {
+                rowErrors.push("email khong duoc de trong");
+            } else if (!isValidEmail(email)) {
+                rowErrors.push("email khong hop le");
+            }
+            if (usernames.has(username)) {
+                rowErrors.push("username bi trung: " + username);
+            }
+            if (emails.has(email)) {
+                rowErrors.push("email bi trung: " + email);
+            }
+
+            if (rowErrors.length > 0) {
+                result.push({
+                    row: index,
+                    status: "error",
+                    errors: rowErrors
+                });
+                continue;
+            }
+
+            let password = generateRandomPassword(16);
+            let createdUser;
+
+            try {
+                createdUser = await userController.CreateAnUser(
+                    username,
+                    password,
+                    email,
+                    role._id,
+                    "",
+                    "",
+                    false
+                );
+
+                await new cartModel({
+                    user: createdUser._id
+                }).save();
+
+                await sendAccountPassword(email, username, password);
+
+                usernames.add(username);
+                emails.add(email);
+                result.push({
+                    row: index,
+                    status: "success",
+                    username: username,
+                    email: email,
+                    userId: createdUser._id
+                });
+            } catch (errorCreate) {
+                if (createdUser && createdUser._id) {
+                    await cartModel.deleteOne({ user: createdUser._id });
+                    await mongoose.model('user').deleteOne({ _id: createdUser._id });
+                }
+                result.push({
+                    row: index,
+                    status: "error",
+                    username: username,
+                    email: email,
+                    errors: [errorCreate.message]
+                });
+            }
+        }
+
+        res.send({
+            role: {
+                id: role._id,
+                name: role.name
+            },
+            totalRows: Math.max(workSheet.rowCount - 1, 0),
+            result: result
+        });
+    } catch (error) {
+        res.status(400).send({
+            message: error.message
+        });
+    } finally {
+        if (fs.existsSync(filePath)) {
+            fs.unlinkSync(filePath)
+        }
+    }
 })
 
 module.exports = router;
